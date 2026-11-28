@@ -214,6 +214,8 @@ def test_redact_blanks_tokens_in_urls():
     ("/pluginfile.php/1/week%203.pdf", "week 3.pdf"),
     ("/pluginfile.php/1/..%2F..%2F.zshrc", ".zshrc"),
     ("/pluginfile.php/1/..%5C..%5Cevil.bat", "evil.bat"),
+    ("/pluginfile.php/1/D%3Aevil.bat", "D_evil.bat"),
+    ("/pluginfile.php/1/D:evil.bat", "D_evil.bat"),
     ("/pluginfile.php/1/%2E%2E", "download"),
     ("/pluginfile.php/1/", "download"),
 ])

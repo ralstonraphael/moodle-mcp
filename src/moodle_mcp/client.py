@@ -603,9 +603,10 @@ def _files(lst) -> list[dict]:
 
 def _safe_name(fileurl: str) -> str:
     """The file name from a URL, with nothing that could step out of the download folder. The name is
-    decoded first and split afterwards, so an encoded `..%2F..%2F.zshrc` comes out as `.zshrc`."""
+    decoded first and split afterwards, so an encoded `..%2F..%2F.zshrc` comes out as `.zshrc`. Colons go
+    too: on Windows, joining a folder with `D:evil.bat` drops the folder and lands on the other drive."""
     decoded = unquote(urlparse(fileurl).path).replace("\\", "/")
-    name = decoded.rsplit("/", 1)[-1].replace("\x00", "").strip()
+    name = decoded.rsplit("/", 1)[-1].replace("\x00", "").replace(":", "_").strip()
     return name if name not in ("", ".", "..") else "download"
 
 
