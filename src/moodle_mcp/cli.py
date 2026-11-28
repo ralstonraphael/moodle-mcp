@@ -7,7 +7,19 @@ import getpass
 import json
 import sys
 
-from .client import CONFIG_PATH, DEFAULT_URL, Moodle, MoodleError, clear_config, load_config, parse_token, save_config
+import httpx
+
+from .client import (
+    CONFIG_PATH,
+    DEFAULT_URL,
+    Moodle,
+    MoodleError,
+    clear_config,
+    load_config,
+    parse_token,
+    redact,
+    save_config,
+)
 
 AUTH_HELP = """\
 Most schools sign you in to Moodle through single sign-on, so there's no password to give this tool.
@@ -153,6 +165,8 @@ def main() -> None:
             _print(c.call(args.wsfunction, **json.loads(args.params)))
     except MoodleError as e:
         sys.exit(f"✗ {e}")
+    except httpx.HTTPError as e:
+        sys.exit(f"✗ {redact(str(e)) or type(e).__name__}")
 
 
 if __name__ == "__main__":

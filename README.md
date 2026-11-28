@@ -221,6 +221,7 @@ npx @modelcontextprotocol/inspector moodle-mcp         # click through the tools
 
 - Your token sits in `~/.config/moodle-mcp/config.json`, readable only by your user account, and goes nowhere except your school's Moodle. `moodle logout` deletes it.
 - The token can do anything the Moodle app can do as you, so keep it out of chats, group messages and repos. If it leaks, press Reset on the Security keys page and the old one stops working.
+- File tools only fetch from your own Moodle site. A link to anywhere else is refused, so text in a forum post or course page can't trick Claude into sending your token to another server. `moodle_download` only saves inside `~/Downloads/Moodle`.
 - Anything a tool returns becomes part of your conversation with Claude, the same as text you paste in yourself.
 - Three tools can change things. `moodle_download` saves a file to your computer, while `moodle_submit_assignment` and `moodle_call` can write to Moodle. The other fourteen only read.
 - `moodle_submit_assignment` saves a draft unless you tell it to finalise, and its instructions tell Claude to show you the exact content before sending it.
