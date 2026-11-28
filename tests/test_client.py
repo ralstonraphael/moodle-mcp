@@ -167,3 +167,83 @@ def test_file_urls_get_the_webservice_path_and_token(fake_moodle):
     url = c._file_url("https://moodle.example.edu/pluginfile.php/1/mod_resource/content/0/week3.pdf")
     assert "/webservice/pluginfile.php/" in url
     assert url.endswith("?token=" + "t" * 32)
+
+
+@pytest.mark.parametrize("url", [
+    "https://evil.example/pluginfile.php/1/notes.pdf",
+    "https://moodle.example.edu.evil.example/pluginfile.php/1/notes.pdf",
+    "https://moodle.example.edu@evil.example/pluginfile.php/1/notes.pdf",
+    "http://moodle.example.edu/pluginfile.php/1/notes.pdf",
+    "pluginfile.php/1/notes.pdf",
+])
+def test_file_urls_on_other_hosts_are_refused_before_any_request(fake_moodle, url):
+    def handler(req):
+        raise AssertionError(f"made a request to {req.url.host}")
+
+    c = fake_moodle(handler)
+    with pytest.raises(mc.MoodleError) as e:
+        c.fetch_file(url)
+    assert e.value.code == "foreignurl"
+    assert "t" * 32 not in str(e.value)
+
+
+def test_file_urls_respect_a_site_in_a_subdirectory(fake_moodle):
+    c = fake_moodle(lambda req: httpx.Response(200))
+    c.url = "https://school.example.edu/moodle"
+    assert "?token=" in c._file_url("https://school.example.edu/moodle/pluginfile.php/1/a.pdf")
+    with pytest.raises(mc.MoodleError):
+        c._file_url("https://school.example.edu/other/pluginfile.php/1/a.pdf")
+
+
+def test_a_failed_file_download_does_not_leak_the_token(fake_moodle):
+    c = fake_moodle(lambda req: httpx.Response(404))
+    with pytest.raises(mc.MoodleError) as e:
+        c.fetch_file("https://moodle.example.edu/pluginfile.php/1/gone.pdf")
+    assert "404" in str(e.value)
+    assert "t" * 32 not in str(e.value)
+    assert e.value.__cause__ is None
+
+
+def test_redact_blanks_tokens_in_urls():
+    msg = "Client error '404 Not Found' for url 'https://m.example.edu/webservice/pluginfile.php/1/a.pdf?token=abc123&x=1'"
+    assert "abc123" not in mc.redact(msg)
+    assert "token=***&x=1" in mc.redact(msg)
+
+
+@pytest.mark.parametrize("path, expected", [
+    ("/pluginfile.php/1/week%203.pdf", "week 3.pdf"),
+    ("/pluginfile.php/1/..%2F..%2F.zshrc", ".zshrc"),
+    ("/pluginfile.php/1/..%5C..%5Cevil.bat", "evil.bat"),
+    ("/pluginfile.php/1/%2E%2E", "download"),
+    ("/pluginfile.php/1/", "download"),
+])
+def test_safe_name_cannot_leave_the_folder(path, expected):
+    assert mc._safe_name("https://moodle.example.edu" + path) == expected
+
+
+def test_download_stays_inside_the_destination(fake_moodle, tmp_path):
+    c = fake_moodle(lambda req: httpx.Response(200, content=b"data"))
+    dest = tmp_path / "Moodle"
+    saved = c.download("https://moodle.example.edu/pluginfile.php/1/..%2F..%2Fescaped.txt", str(dest))
+    assert saved == str(dest.resolve() / "escaped.txt")
+    assert not (tmp_path / "escaped.txt").exists()
+
+
+def test_download_within_refuses_other_folders_before_any_request(fake_moodle, tmp_path):
+    def handler(req):
+        raise AssertionError("made a request")
+
+    c = fake_moodle(handler)
+    root = tmp_path / "Moodle"
+    with pytest.raises(mc.MoodleError) as e:
+        c.download("https://moodle.example.edu/pluginfile.php/1/a.txt", str(tmp_path), within=str(root))
+    assert e.value.code == "baddest"
+    with pytest.raises(mc.MoodleError):
+        c.download("https://moodle.example.edu/pluginfile.php/1/a.txt", str(root / ".." / "elsewhere"), within=str(root))
+
+
+def test_download_within_allows_subfolders(fake_moodle, tmp_path):
+    c = fake_moodle(lambda req: httpx.Response(200, content=b"data"))
+    root = tmp_path / "Moodle"
+    saved = c.download("https://moodle.example.edu/pluginfile.php/1/a.txt", str(root / "CHEM 111"), within=str(root))
+    assert saved == str(root.resolve() / "CHEM 111" / "a.txt")

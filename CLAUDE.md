@@ -20,6 +20,7 @@ A Python package that exposes a student's Moodle account as MCP tools (stdio), p
 ## Rules
 
 - Never print, log, commit or hard-code a token. Config lives in `~/.config/moodle-mcp/config.json`.
+- File URLs reach the tools from the model, which may have read them in a forum post or course page. Every file fetch goes through `Moodle._file_url`, which refuses any host other than the configured Moodle site, because the request carries the token. `moodle_download` only writes inside `~/Downloads/Moodle`.
 - Any tool that writes to Moodle gets `readOnlyHint=False, destructiveHint=True`, and its docstring tells the model to show the user the exact content and get a yes first.
 - Keep it cross-platform (macOS, Windows, Linux): no `%-d` style strftime codes and no shell-outs.
 - The user restarts their Claude session to pick up server changes. An editable install (`uv tool install --force --editable .`) makes the commands run this checkout.

@@ -24,6 +24,7 @@ from urllib.parse import unquote, urlparse
 import httpx
 
 DEFAULT_URL = "https://moodle.trincoll.edu"
+DOWNLOAD_DIR = "~/Downloads/Moodle"
 CONFIG_PATH = Path(os.environ.get("MOODLE_MCP_CONFIG", "~/.config/moodle-mcp/config.json")).expanduser()
 
 
@@ -57,8 +58,11 @@ def clear_config() -> bool:
 def save_config(cfg: dict) -> None:
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(CONFIG_PATH.parent, 0o700)
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2))
-    os.chmod(CONFIG_PATH, 0o600)
+    # Create the file as 0600 rather than chmod-ing afterwards, so the token is never briefly world-readable.
+    fd = os.open(CONFIG_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps(cfg, indent=2))
+    os.chmod(CONFIG_PATH, 0o600)  # in case the file already existed with looser permissions
 
 
 def parse_token(raw: str) -> str:
@@ -74,6 +78,11 @@ def parse_token(raw: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9]{20,64}", raw):
         raise ValueError("That doesn't look like a Moodle token (expected ~32 letters/digits).")
     return raw
+
+
+def redact(text: str) -> str:
+    """Blank out any token=... value, so an error message that quotes a file URL can't leak the token."""
+    return re.sub(r"(token=)[^&\s'\"]+", r"\1***", text)
 
 
 # ---------------------------------------------------------------- formatting
@@ -495,25 +504,48 @@ class Moodle:
         return [n for n in out if not n["read"]] if unread_only else out
 
     # -- files ------------------------------------------------------------
+    def _check_file_url(self, fileurl: str) -> None:
+        """Refuse any URL that isn't on this Moodle site. File URLs carry the token in the query string and
+        arrive from the model, which may have read them out of a forum post or a course page, so a URL on
+        another host would hand the token to whoever runs that host."""
+        site, target = urlparse(self.url), urlparse(fileurl)
+        same_site = (target.scheme == site.scheme and target.netloc.lower() == site.netloc.lower()
+                     and target.path.startswith(site.path.rstrip("/") + "/"))
+        if not same_site:
+            raise MoodleError(f"Refusing to fetch a file from outside {self.url}: the request would carry your "
+                              "Moodle token. Use a fileurl returned by another moodle tool.", "foreignurl")
+
     def _file_url(self, fileurl: str) -> str:
+        self._check_file_url(fileurl)
         if "/webservice/pluginfile.php" not in fileurl and "/pluginfile.php" in fileurl:
             fileurl = fileurl.replace("/pluginfile.php", "/webservice/pluginfile.php", 1)
         sep = "&" if "?" in fileurl else "?"
         return f"{fileurl}{sep}token={self.token}"
 
     def fetch_file(self, fileurl: str) -> tuple[bytes, str, str]:
-        r = self.http.get(self._file_url(fileurl))
-        r.raise_for_status()
+        try:
+            r = self.http.get(self._file_url(fileurl))
+            r.raise_for_status()
+        except httpx.HTTPStatusError as e:
+            # Not `from e`: httpx puts the full URL, token included, in its message.
+            raise MoodleError(f"File download failed: HTTP {e.response.status_code}", "httperror") from None
+        except httpx.HTTPError as e:
+            raise MoodleError(f"File download failed: {redact(str(e)) or type(e).__name__}", "httperror") from None
         ctype = r.headers.get("content-type", "")
         if "application/json" in ctype and r.content[:1] == b"{":
             err = r.json()
             raise MoodleError(err.get("error") or err.get("message") or "File download failed", err.get("errorcode"))
-        name = unquote(Path(urlparse(fileurl).path).name)
-        return r.content, ctype, name
+        return r.content, ctype, _safe_name(fileurl)
 
-    def download(self, fileurl: str, dest: str = "~/Downloads/Moodle") -> str:
+    def download(self, fileurl: str, dest: str = DOWNLOAD_DIR, within: str | None = None) -> str:
+        """Save a file under `dest`. If `within` is given, `dest` must be that folder or one inside it;
+        the MCP tool passes it so the model can't be talked into writing somewhere else on the disk."""
+        d = Path(dest).expanduser().resolve()
+        if within is not None:
+            root = Path(within).expanduser().resolve()
+            if d != root and root not in d.parents:
+                raise MoodleError(f"Downloads go in {root} or a folder inside it, not {d}.", "baddest")
         data, _, name = self.fetch_file(fileurl)
-        d = Path(dest).expanduser()
         d.mkdir(parents=True, exist_ok=True)
         path = d / name
         path.write_bytes(data)
@@ -567,6 +599,14 @@ def _u(s):
 def _files(lst) -> list[dict]:
     return [{"filename": f.get("filename"), "fileurl": f.get("fileurl"), "size": f.get("filesize")}
             for f in (lst or [])]
+
+
+def _safe_name(fileurl: str) -> str:
+    """The file name from a URL, with nothing that could step out of the download folder. The name is
+    decoded first and split afterwards, so an encoded `..%2F..%2F.zshrc` comes out as `.zshrc`."""
+    decoded = unquote(urlparse(fileurl).path).replace("\\", "/")
+    name = decoded.rsplit("/", 1)[-1].replace("\x00", "").strip()
+    return name if name not in ("", ".", "..") else "download"
 
 
 def _cmid(url: str | None) -> int | None:

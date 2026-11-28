@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from .client import Moodle, MoodleError
+from .client import DOWNLOAD_DIR, Moodle, MoodleError, redact
 
 mcp = FastMCP(
     "moodle",
@@ -39,6 +40,9 @@ def _guard(fn, *a, **kw) -> Any:
         return fn(*a, **kw)
     except MoodleError as e:
         return {"error": str(e), "errorcode": e.code}
+    except httpx.HTTPError as e:
+        # httpx messages can quote the request URL, and file URLs carry the token.
+        return {"error": redact(str(e)) or type(e).__name__, "errorcode": "httperror"}
 
 
 @mcp.tool(annotations=READ)
@@ -116,9 +120,10 @@ def moodle_file_text(fileurl: str, offset: int = 0, max_chars: int = 40000) -> A
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
-def moodle_download(fileurl: str, dest_dir: str = "~/Downloads/Moodle") -> Any:
-    """Save a Moodle file to disk (default ~/Downloads/Moodle) and return the local path."""
-    return _guard(lambda: {"path": m().download(fileurl, dest_dir)})
+def moodle_download(fileurl: str, dest_dir: str = DOWNLOAD_DIR) -> Any:
+    """Save a Moodle file to disk and return the local path. Files go in ~/Downloads/Moodle; dest_dir may
+    name a folder inside it (e.g. ~/Downloads/Moodle/CHEM 111) but nowhere else."""
+    return _guard(lambda: {"path": m().download(fileurl, dest_dir, within=DOWNLOAD_DIR)})
 
 
 @mcp.tool(annotations=READ)
